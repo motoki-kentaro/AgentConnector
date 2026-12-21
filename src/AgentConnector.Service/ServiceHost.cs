@@ -12,8 +12,9 @@ internal static class ServiceHost
 
     // No default configuration providers: neither URLs nor extra Kestrel endpoints
     // can be supplied by launch arguments, environment variables or JSON files.
-    internal static IHost Build(int port = Port)
+    internal static IHost Build(int port = Port, ServiceIpcOptions? ipcOptions = null)
     {
+        var effectiveIpc = ipcOptions ?? ServiceIpcOptions.CreateDefault();
         var builder = new HostBuilder()
             .UseContentRoot(AppContext.BaseDirectory)
             .ConfigureLogging(logging =>
@@ -31,6 +32,10 @@ internal static class ServiceHost
                     settings.SourceName = "Application";
                     settings.Filter = (_, level) => level >= LogLevel.Information;
                 });
+
+                services.AddSingleton(effectiveIpc);
+                services.AddSingleton<PipeIpcHostedService>();
+                services.AddHostedService(sp => sp.GetRequiredService<PipeIpcHostedService>());
             })
             .ConfigureWebHost(web => web
                 .UseSetting(WebHostDefaults.PreventHostingStartupKey, "true")

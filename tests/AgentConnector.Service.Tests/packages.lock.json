@@ -389,9 +389,13 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "agentconnector.ipc": {
+        "type": "Project"
+      },
       "agentconnector.service": {
         "type": "Project",
         "dependencies": {
+          "AgentConnector.Ipc": "[1.0.0, )",
           "Microsoft.Extensions.Hosting.WindowsServices": "[10.0.16, )"
         }
       }

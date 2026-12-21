@@ -15,6 +15,9 @@
         "type": "Transitive",
         "resolved": "10.0.16",
         "contentHash": "EWa8OLhEQfLMfAfPlGvZZeahZCmNB4FMbXf75gpsZO1QX9w3V2v0sNujKkFB4Kh20qmhGCU0OeY4Vt4BqeMcMA=="
+      },
+      "agentconnector.ipc": {
+        "type": "Project"
       }
     }
   }

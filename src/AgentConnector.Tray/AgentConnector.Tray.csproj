@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AgentConnector.Ipc\AgentConnector.Ipc.csproj" />
+    <InternalsVisibleTo Include="AgentConnector.Ipc.Tests" />
+  </ItemGroup>
+</Project>
