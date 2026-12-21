@@ -1,0 +1,34 @@
+name: Windows service
+on: [push, pull_request]
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check selected SDK
+        shell: pwsh
+        run: |
+          $expected = (Get-Content global.json -Raw | ConvertFrom-Json).sdk.version
+          $actual = dotnet --version
+          Write-Output $actual
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Expected SDK $expected" }
+      - run: dotnet restore AgentConnector.slnx --locked-mode
+      - run: dotnet build AgentConnector.slnx -c Release --no-restore
+      - run: dotnet test AgentConnector.slnx -c Release --no-build --no-restore
+        env:
+          VSTEST_ARTIFACTS_DIRECTORY: ${{ runner.temp }}/agentconnector-vstest
