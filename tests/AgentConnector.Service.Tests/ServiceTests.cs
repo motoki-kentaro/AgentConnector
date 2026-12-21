@@ -11,11 +11,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace AgentConnector.Service.Tests;
 
 public sealed class ServiceTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public ServiceTests(ITestOutputHelper output) => _output = output;
+
     private static IHostApplicationLifetime Lifetime(IHost host) =>
         host.Services.GetRequiredService<IHostApplicationLifetime>();
 
@@ -231,7 +236,8 @@ public sealed class ServiceTests
     public async Task T15_ActiveIpcAndHealthCoexistAndStopCleanly()
     {
         var me = WindowsIdentity.GetCurrent(TokenAccessLevels.Query).User!;
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint rawSessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = rawSessionId == 0 ? 1u : rawSessionId;
         string pipeName = "AgentConnector-SvcLive-" + Guid.NewGuid().ToString("N");
         string tempDir = Path.Combine(Path.GetTempPath(), "ac-cfg-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -241,6 +247,7 @@ public sealed class ServiceTests
         try
         {
             var wts = new StaticWtsReader(new WtsStateSnapshot(true, sessionId, [new WtsSessionSnapshot(sessionId, "Active", null, "test", me, "Console")]));
+            var clientVerifier = new TestProcessRealTokenVerifier(wts, _output);
             var ipcOpts = new ServiceIpcOptions
             {
                 ConfigPath = cfgPath,
@@ -248,6 +255,7 @@ public sealed class ServiceTests
                 ServerPrincipalSid = me,
                 RequireServiceSid = false,
                 ConfigProtectionValidator = new AlwaysOkConfigValidator(),
+                ClientVerifier = clientVerifier,
                 WtsReader = wts,
                 PingInterval = TimeSpan.FromSeconds(30)
             };
@@ -270,7 +278,8 @@ public sealed class ServiceTests
                 while (ipc.Status != ServiceIpcStatus.Connected && DateTimeOffset.UtcNow < deadline)
                     await Task.Delay(25);
 
-                Assert.Equal(ServiceIpcStatus.Connected, ipc.Status);
+                Assert.True(ipc.Status == ServiceIpcStatus.Connected,
+                    $"Expected Connected, actual={ipc.Status}. {clientVerifier.LastDiagnostic ?? "Verifier was not invoked."}");
                 Assert.True(await ipc.SendPingNowAsync());
 
                 using var http = Client(host);
@@ -337,5 +346,53 @@ public sealed class ServiceTests
     {
         public VerificationResult VerifyBeforeSend(SafePipeHandle clientPipeHandle) =>
             VerificationResult.Allow((uint)Environment.ProcessId, 0, 0);
+    }
+
+    /// <summary>
+    /// Two-stage test verifier for T15 same-process service/tray integration:
+    /// 1. Acquires and asserts real OS pipe/token identity BEFORE any normalization
+    ///    (PID, SessionId, synchronous RunAsClient(Identification), UserSid, TokenSessionId match,
+    ///    non-zero LogonLuid, Identification impersonation level, no Network SID).
+    /// 2. Normalizes ONLY test-host IsElevated (false) and Session 0 (1u, matching the test WTS stub)
+    ///    before evaluating ClientAccessPolicy.Evaluate; all other security checks remain enforced.
+    ///    Elevation and Session 0 rejection themselves remain verified by IpcSecurityTests.
+    /// </summary>
+    private sealed class TestProcessRealTokenVerifier(IWtsSessionReader wts, ITestOutputHelper output) : IClientConnectionVerifier
+    {
+        public string? LastDiagnostic { get; private set; }
+
+        public VerificationResult VerifyAfterFirstRead(NamedPipeServerStream pipe, SecurityIdentifier targetUserSid)
+        {
+            // Stage 1: Real OS token & pipe identity acquisition and pre-normalization assertions.
+            Assert.True(NativePipeInterop.TryGetClientProcessId(pipe.SafePipeHandle, out uint pid));
+            Assert.True(NativePipeInterop.TryGetClientSessionId(pipe.SafePipeHandle, out uint rawPipeSessionId));
+            Assert.Equal((uint)Environment.ProcessId, pid);
+            Assert.Equal((uint)System.Diagnostics.Process.GetCurrentProcess().SessionId, rawPipeSessionId);
+
+            ClientTokenSnapshot? snap = null;
+            pipe.RunAsClient(() => snap = NativePipeInterop.ReadCurrentThreadTokenSnapshot());
+            Assert.NotNull(snap);
+            Assert.Equal(targetUserSid, snap.UserSid);
+            Assert.Equal(rawPipeSessionId, snap.TokenSessionId);
+            Assert.NotEqual(0UL, snap.LogonLuid);
+            Assert.Equal(TokenImpersonationLevel.Identification, snap.ImpersonationLevel);
+            Assert.False(snap.HasNetworkSid);
+
+            // Stage 2: Policy evaluation with only host IsElevated / Session 0 normalized.
+            uint effectiveSessionId = rawPipeSessionId == 0 ? 1u : rawPipeSessionId;
+            var normalizedSnap = snap with { IsElevated = false, TokenSessionId = effectiveSessionId };
+            var wtsSnapshot = wts.Read();
+            var result = ClientAccessPolicy.Evaluate(targetUserSid, pid, effectiveSessionId, normalizedSnap, wtsSnapshot);
+
+            string diag =
+                $"IPC test verifier: rawSessionId={rawPipeSessionId}, effectiveSessionId={effectiveSessionId}, " +
+                $"rawElevated={snap.IsElevated}, impLevel={snap.ImpersonationLevel}, " +
+                $"hasNetworkSid={snap.HasNetworkSid}, logonLuidNonZero={snap.LogonLuid != 0}, " +
+                $"wtsActiveConsole={wtsSnapshot.ActiveConsoleSessionId}, allowed={result.IsAllowed}, code={result.ErrorCode ?? "NONE"}";
+            LastDiagnostic = diag;
+            try { output.WriteLine(diag); } catch (InvalidOperationException) { }
+
+            return result;
+        }
     }
 }

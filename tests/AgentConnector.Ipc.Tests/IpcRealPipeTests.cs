@@ -8,18 +8,40 @@ using AgentConnector.Ipc.Server;
 using AgentConnector.Tray;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace AgentConnector.Ipc.Tests;
 
 /// <summary>
 /// Real Windows Named Pipe, Win32 API (CreateNamedPipeW / PIPE_REJECT_REMOTE_CLIENTS /
 /// FILE_FLAG_FIRST_PIPE_INSTANCE / GetNamedPipe*ProcessId / SessionId / RunAsClient Identification),
-/// and Windows session Mutex tests executed under the current non-elevated test user.
+/// and Windows session Mutex tests executed under the current test host process.
 /// Note: cross-account LocalService + Service SID isolation still requires real SCM smoke testing.
 /// </summary>
 public sealed class IpcRealPipeTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public IpcRealPipeTests(ITestOutputHelper output) => _output = output;
+
     private static string UniquePipeName() => $"AgentConnector-Test-{Guid.NewGuid():N}";
+
+    private static uint NormalizedTestSessionId()
+    {
+        uint actual = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        return actual == 0 ? 1u : actual;
+    }
+
+    private static IpcHelloAckMessage AssertHelloAck(byte[]? frame, string expectedReplyTo)
+    {
+        Assert.NotNull(frame);
+        IIpcMessage msg = IpcMessageSerializer.Deserialize(frame);
+        if (msg is IpcErrorMessage err)
+            Assert.Fail($"Expected hello_ack, but server returned error code={err.Code}.");
+        var ack = Assert.IsType<IpcHelloAckMessage>(msg);
+        Assert.Equal(expectedReplyTo, ack.ReplyTo);
+        return ack;
+    }
 
     private static SecurityIdentifier CurrentUserSid()
     {
@@ -94,10 +116,10 @@ public sealed class IpcRealPipeTests
         var wtsNow = NativePipeInterop.ReadWtsSessions();
         Assert.True(wtsNow.IsAvailable);
 
-        uint mySessionId = wtsNow.ActiveConsoleSessionId ?? (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint mySessionId = NormalizedTestSessionId();
 
         var fakeWts = new StubWtsReader(MakeActiveConsoleWts(me, mySessionId));
-        var verifier = new SameUserRealTokenVerifier(fakeWts);
+        var verifier = new SameUserRealTokenVerifier(fakeWts, _output);
         var connected = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var server = new IpcPipeServer(new IpcPipeServerOptions
@@ -166,7 +188,7 @@ public sealed class IpcRealPipeTests
     {
         string pipeName = UniquePipeName();
         var me = CurrentUserSid();
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
         var verifier = new ConditionalVerifier(allowFirstOnly: true);
         var connected = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -214,9 +236,9 @@ public sealed class IpcRealPipeTests
         string pipeName = UniquePipeName();
         var me = CurrentUserSid();
         var other = new SecurityIdentifier("S-1-5-21-1000000000-2000000000-3000000000-1002");
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
-        var verifier = new SameUserRealTokenVerifier(wts);
+        var verifier = new SameUserRealTokenVerifier(wts, _output);
         var generations = new List<ConnectionGeneration>();
         var firstConn = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondConn = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -264,9 +286,9 @@ public sealed class IpcRealPipeTests
     {
         string pipeName = UniquePipeName();
         var me = CurrentUserSid();
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
-        var verifier = new SameUserRealTokenVerifier(wts);
+        var verifier = new SameUserRealTokenVerifier(wts, _output);
         var serverConnCount = 0;
         var c1Ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var c2Ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -319,9 +341,9 @@ public sealed class IpcRealPipeTests
     {
         string pipeName = UniquePipeName();
         var me = CurrentUserSid();
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
-        var verifier = new SameUserRealTokenVerifier(wts);
+        var verifier = new SameUserRealTokenVerifier(wts, _output);
         var connected = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
         var disconnected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -358,7 +380,7 @@ public sealed class IpcRealPipeTests
             await stalled.ConnectAsync(2000);
             var hello = new IpcHelloMessage(1, "hello", IpcMessageSerializer.NewId(), IpcMessageSerializer.NewId());
             await IpcFraming.WriteFrameAsync(stalled, IpcMessageSerializer.Serialize(hello), CancellationToken.None);
-            _ = await IpcFraming.ReadFrameAsync(stalled, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2));
+            _ = AssertHelloAck(await IpcFraming.ReadFrameAsync(stalled, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2)), hello.Id);
             await connected.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
             Assert.False(await server.SendPingNowAsync());
@@ -456,9 +478,9 @@ public sealed class IpcRealPipeTests
     {
         string pipeName = UniquePipeName();
         var me = CurrentUserSid();
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
-        var verifier = new SameUserRealTokenVerifier(wts);
+        var verifier = new SameUserRealTokenVerifier(wts, _output);
         var connected = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var server = new IpcPipeServer(new IpcPipeServerOptions
@@ -492,9 +514,9 @@ public sealed class IpcRealPipeTests
     {
         string pipeName = UniquePipeName();
         var me = CurrentUserSid();
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
-        var verifier = new SameUserRealTokenVerifier(wts);
+        var verifier = new SameUserRealTokenVerifier(wts, _output);
         var connected = new TaskCompletionSource<ConnectionGeneration>(TaskCreationOptions.RunContinuationsAsynchronously);
         var disconnected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -516,7 +538,7 @@ public sealed class IpcRealPipeTests
         await delayedClient.ConnectAsync(2000);
         var hello = new IpcHelloMessage(1, "hello", IpcMessageSerializer.NewId(), IpcMessageSerializer.NewId());
         await IpcFraming.WriteFrameAsync(delayedClient, IpcMessageSerializer.Serialize(hello), CancellationToken.None);
-        _ = await IpcFraming.ReadFrameAsync(delayedClient, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2));
+        _ = AssertHelloAck(await IpcFraming.ReadFrameAsync(delayedClient, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2)), hello.Id);
         var gen = await connected.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         // Hold InFlightLock with an explicit SendPingNowAsync while periodic PingInterval (80ms) fires.
@@ -540,9 +562,9 @@ public sealed class IpcRealPipeTests
     {
         var me = CurrentUserSid();
         var sec = PipeSecurityBuilder.Build(me, me);
-        uint sessionId = (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        uint sessionId = NormalizedTestSessionId();
         var wts = new StubWtsReader(MakeActiveConsoleWts(me, sessionId));
-        var verifier = new SameUserRealTokenVerifier(wts);
+        var verifier = new SameUserRealTokenVerifier(wts, _output);
         NamedPipeServerStream? squatter = null;
 
         try
@@ -588,7 +610,7 @@ public sealed class IpcRealPipeTests
                     await c1.ConnectAsync(2000);
                     var hello = new IpcHelloMessage(1, "hello", IpcMessageSerializer.NewId(), IpcMessageSerializer.NewId());
                     await IpcFraming.WriteFrameAsync(c1, IpcMessageSerializer.Serialize(hello), CancellationToken.None);
-                    _ = await IpcFraming.ReadFrameAsync(c1, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2));
+                    _ = AssertHelloAck(await IpcFraming.ReadFrameAsync(c1, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2)), hello.Id);
                     await connA.Task.WaitAsync(TimeSpan.FromSeconds(2));
                 }
 
@@ -643,7 +665,7 @@ public sealed class IpcRealPipeTests
                 await c2.ConnectAsync(2000);
                 var hello = new IpcHelloMessage(1, "hello", IpcMessageSerializer.NewId(), IpcMessageSerializer.NewId());
                 await IpcFraming.WriteFrameAsync(c2, IpcMessageSerializer.Serialize(hello), CancellationToken.None);
-                _ = await IpcFraming.ReadFrameAsync(c2, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2));
+                _ = AssertHelloAck(await IpcFraming.ReadFrameAsync(c2, IpcProtocolConstants.MaxFrameBytes).WaitAsync(TimeSpan.FromSeconds(2)), hello.Id);
                 await connB.Task.WaitAsync(TimeSpan.FromSeconds(2));
             }
 
@@ -706,27 +728,58 @@ public sealed class IpcRealPipeTests
             if (allowFirstOnly && n == 1)
             {
                 Assert.True(NativePipeInterop.TryGetClientProcessId(pipe.SafePipeHandle, out uint pid));
-                return VerificationResult.Allow(pid, (uint)System.Diagnostics.Process.GetCurrentProcess().SessionId, 0x100UL);
+                return VerificationResult.Allow(pid, NormalizedTestSessionId(), 0x100UL);
             }
             return VerificationResult.Deny(IpcErrorCode.AuthFailed, "Rejected by test policy.");
         }
     }
 
     /// <summary>
-    /// Calls the real WindowsClientConnectionVerifier (GetNamedPipeClientProcessId,
-    /// GetNamedPipeClientSessionId, synchronous RunAsClient(Identification), GetTokenInformation)
-    /// while skipping only the non-elevated check if the test runner happens to be elevated.
+    /// Two-stage test verifier for same-process real-pipe integration tests:
+    /// 1. Acquires and asserts real OS pipe/token identity BEFORE any normalization
+    ///    (GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, synchronous RunAsClient(Identification),
+    ///    GetTokenInformation, UserSid, TokenSessionId consistency, non-zero LogonLuid, Identification level, no Network SID).
+    /// 2. Normalizes ONLY test-host elevation (IsElevated = false) and Session 0 (mapped to 1u to match
+    ///    NormalizedTestSessionId() in the test WTS stub) before delegating to ClientAccessPolicy.Evaluate.
+    ///    All other policy checks remain enforced unchanged. Rejection of elevated tokens and Session 0
+    ///    themselves is covered directly by IpcSecurityTests.ClientAccessPolicy_EnforcesSidElevationSessionAndUniqueness.
     /// </summary>
-    private sealed class SameUserRealTokenVerifier(IWtsSessionReader wts) : IClientConnectionVerifier
+    private sealed class SameUserRealTokenVerifier(IWtsSessionReader wts, ITestOutputHelper? output = null) : IClientConnectionVerifier
     {
+        public string? LastDiagnostic { get; private set; }
+
         public VerificationResult VerifyAfterFirstRead(NamedPipeServerStream pipe, SecurityIdentifier targetUserSid)
         {
+            // Stage 1: Real OS token & pipe identity acquisition and pre-normalization assertions.
             Assert.True(NativePipeInterop.TryGetClientProcessId(pipe.SafePipeHandle, out uint pid));
-            Assert.True(NativePipeInterop.TryGetClientSessionId(pipe.SafePipeHandle, out uint sid));
+            Assert.True(NativePipeInterop.TryGetClientSessionId(pipe.SafePipeHandle, out uint rawPipeSessionId));
+            Assert.Equal((uint)Environment.ProcessId, pid);
+            Assert.Equal((uint)System.Diagnostics.Process.GetCurrentProcess().SessionId, rawPipeSessionId);
+
             ClientTokenSnapshot? snap = null;
             pipe.RunAsClient(() => snap = NativePipeInterop.ReadCurrentThreadTokenSnapshot());
             Assert.NotNull(snap);
-            return ClientAccessPolicy.Evaluate(targetUserSid, pid, sid, snap, wts.Read());
+            Assert.Equal(targetUserSid, snap.UserSid);
+            Assert.Equal(rawPipeSessionId, snap.TokenSessionId);
+            Assert.NotEqual(0UL, snap.LogonLuid);
+            Assert.Equal(TokenImpersonationLevel.Identification, snap.ImpersonationLevel);
+            Assert.False(snap.HasNetworkSid);
+
+            // Stage 2: Policy evaluation with only host IsElevated / Session 0 normalized.
+            uint effectiveSessionId = rawPipeSessionId == 0 ? 1u : rawPipeSessionId;
+            var normalizedSnap = snap with { IsElevated = false, TokenSessionId = effectiveSessionId };
+            var wtsSnapshot = wts.Read();
+            var result = ClientAccessPolicy.Evaluate(targetUserSid, pid, effectiveSessionId, normalizedSnap, wtsSnapshot);
+
+            string diag =
+                $"IPC test verifier: rawSessionId={rawPipeSessionId}, effectiveSessionId={effectiveSessionId}, " +
+                $"rawElevated={snap.IsElevated}, impLevel={snap.ImpersonationLevel}, " +
+                $"hasNetworkSid={snap.HasNetworkSid}, logonLuidNonZero={snap.LogonLuid != 0}, " +
+                $"wtsActiveConsole={wtsSnapshot.ActiveConsoleSessionId}, allowed={result.IsAllowed}, code={result.ErrorCode ?? "NONE"}";
+            LastDiagnostic = diag;
+            try { output?.WriteLine(diag); } catch (InvalidOperationException) { }
+
+            return result;
         }
     }
 }
