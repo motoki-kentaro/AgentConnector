@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentConnector.Ipc.Tests" />
+    <InternalsVisibleTo Include="AgentConnector.Service" />
+    <InternalsVisibleTo Include="AgentConnector.Service.Tests" />
+    <InternalsVisibleTo Include="AgentConnector.Tray" />
+  </ItemGroup>
+</Project>

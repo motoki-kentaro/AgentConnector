@@ -1,4 +1,7 @@
 <Solution>
+  <Project Path="src/AgentConnector.Ipc/AgentConnector.Ipc.csproj" />
   <Project Path="src/AgentConnector.Service/AgentConnector.Service.csproj" />
+  <Project Path="src/AgentConnector.Tray/AgentConnector.Tray.csproj" />
+  <Project Path="tests/AgentConnector.Ipc.Tests/AgentConnector.Ipc.Tests.csproj" />
   <Project Path="tests/AgentConnector.Service.Tests/AgentConnector.Service.Tests.csproj" />
 </Solution>
